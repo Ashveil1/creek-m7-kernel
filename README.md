@@ -45,6 +45,8 @@ backup-stock-checksums/         sha256 of the dumped stock slot_a partitions (im
 
 ## Release artifacts (GitHub Releases)
 
+Release: https://github.com/Ashveil1/creek-m7-kernel/releases/tag/v5
+
 Large binaries are attached to releases, not committed:
 
 - `boot-custom-kernel-v5.img` — stock `boot_a` + v5 kernel (flash with `fastboot flash boot`)
