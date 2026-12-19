@@ -1,0 +1,6 @@
+id=perfprof
+name=creek PerfProf
+version=v1.0
+versionCode=1
+author=aponith
+description=Auto game/normal performance profiles for creek custom kernel (CPU/GPU/thermal/VM/IO + zram tunes)

@@ -1,0 +1,117 @@
+diff --git a/drivers/cpufreq/qcom-cpufreq-hw.c b/drivers/cpufreq/qcom-cpufreq-hw.c
+index 72ec7922d..de9e243af 100644
+--- a/drivers/cpufreq/qcom-cpufreq-hw.c
++++ b/drivers/cpufreq/qcom-cpufreq-hw.c
+@@ -634,6 +634,103 @@ static void qcom_cpufreq_hw_lmh_exit(struct qcom_cpufreq_data *data)
+ 	trace_dcvsh_throttle(cpumask_first(policy->related_cpus), 0);
+ }
+ 
++
++/* ---- creek OC LUT extension (same-voltage OC, spare LUT rows) ---- */
++static char *creek_oc_little;
++module_param(creek_oc_little, charp, 0644);
++MODULE_PARM_DESC(creek_oc_little, "comma separated OC freqs kHz for domain0 (e.g. 1920000,1958400)");
++static char *creek_oc_big;
++module_param(creek_oc_big, charp, 0644);
++MODULE_PARM_DESC(creek_oc_big, "comma separated OC freqs kHz for domain1 (e.g. 2822400)");
++static int creek_oc_rows = 12;
++module_param(creek_oc_rows, int, 0644);
++
++static u32 creek_src_bits(u32 fdata)
++{
++	return fdata & (LUT_SRC);
++}
++
++static void creek_lut_dump(void __iomem *base,
++			   const struct qcom_cpufreq_soc_data *soc, int index)
++{
++	int i;
++	for (i = 0; i < creek_oc_rows; i++) {
++		u32 f = readl_relaxed(base + soc->reg_freq_lut + i * soc->lut_row_size);
++		u32 v = readl_relaxed(base + soc->reg_volt_lut + i * soc->lut_row_size);
++		pr_info("creek-lut: dom%d row%02d freq_lut=%08x src=%u lval=%u cc=%u volt_lut=%08x volt=%u\n",
++			index, i, f, (f >> 30) & 0x3, f & 0xff, (f >> 16) & 0x7,
++			v, v & 0xfff);
++	}
++}
++
++static void creek_lut_oc(void __iomem *base,
++			 const struct qcom_cpufreq_soc_data *soc, int index)
++{
++	char *spec = (index == 0) ? creek_oc_little : creek_oc_big;
++	int i, row = -1, first_free = -1;
++	u32 max_cc = 0, max_volt = 0, src_bits = 0, last_valid = 0, last_freq = 0;
++	unsigned long val;
++	char *p, *end;
++
++	creek_lut_dump(base, soc, index);
++	if (!spec || !*spec)
++		return;
++
++	for (i = 0; i < creek_oc_rows; i++) {
++		u32 f = readl_relaxed(base + soc->reg_freq_lut + i * soc->lut_row_size);
++		u32 v = readl_relaxed(base + soc->reg_volt_lut + i * soc->lut_row_size);
++		u32 cc = (f >> 16) & 0x7, volt = v & 0xfff;
++		if (i == 0)
++			max_cc = cc;
++		if (cc != 0) {
++			if (volt > max_volt)
++				max_volt = volt;
++			last_valid = i;
++			src_bits = creek_src_bits(f);
++			last_freq = (f & 0xff) * 19200;
++		} else if (first_free < 0) {
++			first_free = i;
++		}
++	}
++	pr_info("creek-lut: dom%d last_valid=%d last_freq=%u max_volt=%u max_cc=%u first_free=%d src_bits=%08x\n",
++		index, last_valid, last_freq, max_volt, max_cc, first_free, src_bits);
++	if (first_free < 0) {
++		pr_warn("creek-lut: dom%d no free LUT row\n", index);
++		return;
++	}
++	row = first_free;
++	p = spec;
++	while (p && *p && row < creek_oc_rows) {
++		val = simple_strtoul(p, &end, 10);
++		if (!val || end == p)
++			break;
++		if (val % 19200) {
++			pr_warn("creek-lut: %lu kHz not a multiple of 19200, skipped\n", val);
++		} else if (val / 19200 > 255) {
++			pr_warn("creek-lut: %lu kHz lval out of range\n", val);
++		} else if (val <= last_freq) {
++			pr_warn("creek-lut: %lu kHz <= stock max %u, skipped\n", val, last_freq);
++		} else {
++			u32 lval = val / 19200;
++			u32 fdata = src_bits | ((max_cc & 0x7) << 16) | (lval & 0xff);
++			u32 vdata = max_volt;
++			writel_relaxed(fdata, base + soc->reg_freq_lut + row * soc->lut_row_size);
++			writel_relaxed(vdata, base + soc->reg_volt_lut + row * soc->lut_row_size);
++			pr_info("creek-lut: dom%d row%02d <- %lu kHz (lval=%u volt=%u) wrote=%08x readback=%08x\n",
++				index, row, val, lval, vdata, fdata,
++				readl_relaxed(base + soc->reg_freq_lut + row * soc->lut_row_size));
++			last_freq = val;
++			row++;
++		}
++		p = end;
++		if (*p == ',')
++			p++;
++		else
++			break;
++	}
++}
++/* ---- end creek OC LUT extension ---- */
++
+ static int qcom_cpufreq_hw_cpu_init(struct cpufreq_policy *policy)
+ {
+ 	struct platform_device *pdev = cpufreq_get_driver_data();
+@@ -714,6 +811,8 @@ static int qcom_cpufreq_hw_cpu_init(struct cpufreq_policy *policy)
+ 	policy->driver_data = data;
+ 	policy->dvfs_possible_from_any_cpu = true;
+ 
++	creek_lut_oc(base, data->soc_data, index);
++
+ 	ret = qcom_cpufreq_hw_read_lut(cpu_dev, policy);
+ 	if (ret) {
+ 		dev_err(dev, "Domain-%d failed to read LUT\n", index);

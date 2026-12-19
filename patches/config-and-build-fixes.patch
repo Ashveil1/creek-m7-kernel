@@ -1,0 +1,74 @@
+diff --git a/Makefile b/Makefile
+index b17777328..5cc2aff13 100644
+--- a/Makefile
++++ b/Makefile
+@@ -2118,3 +2118,7 @@ FORCE:
+ # Declare the contents of the PHONY variable as phony.  We keep that
+ # information in a variable so we can use it in if_changed and friends.
+ .PHONY: $(PHONY)
++KBUILD_CFLAGS += -Wno-default-const-init-unsafe
++KBUILD_CFLAGS += -Wno-uninitialized-const-pointer
++KBUILD_CFLAGS += -Wno-implicit-function-declaration
++KBUILD_CFLAGS += -Wno-sometimes-uninitialized
+diff --git a/arch/arm64/configs/gki_defconfig b/arch/arm64/configs/gki_defconfig
+index e3df77455..77c51afa9 100644
+--- a/arch/arm64/configs/gki_defconfig
++++ b/arch/arm64/configs/gki_defconfig
+@@ -97,7 +97,6 @@ CONFIG_CRYPTO_AES_ARM64_CE_BLK=y
+ CONFIG_KPROBES=y
+ CONFIG_JUMP_LABEL=y
+ CONFIG_SHADOW_CALL_STACK=y
+-CONFIG_LTO_CLANG_FULL=y
+ CONFIG_CFI_CLANG=y
+ CONFIG_MODULES=y
+ CONFIG_MODULE_UNLOAD=y
+@@ -718,3 +717,36 @@ CONFIG_HIST_TRIGGERS=y
+ CONFIG_PID_IN_CONTEXTIDR=y
+ CONFIG_FUNCTION_ERROR_INJECTION=y
+ # CONFIG_RUNTIME_TESTING_MENU is not set
++CONFIG_LTO_CLANG=y
++# CONFIG_LTO_CLANG_FULL is not set
++CONFIG_LTO_CLANG_THIN=y
++CONFIG_THINLTO=y
++CONFIG_KALLSYMS=y
++CONFIG_TMPFS_XATTR=y
++CONFIG_TMPFS_POSIX_ACL=y
++CONFIG_OVERLAY_FS=y
++# CONFIG_CC_OPTIMIZE_FOR_SIZE is not set
++CONFIG_KSU_SUSFS=y
++CONFIG_KSU_SUSFS_SUS_PATH=y
++CONFIG_KSU_SUSFS_SUS_MOUNT=y
++CONFIG_KSU_SUSFS_SUS_KSTAT=y
++CONFIG_KSU_SUSFS_SPOOF_UNAME=y
++CONFIG_KSU_SUSFS_ENABLE_LOG=y
++CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
++CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
++CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
++CONFIG_KSU_SUSFS_SUS_MAP=y
++CONFIG_NO_HZ_IDLE=y
++CONFIG_HZ=300
++CONFIG_HZ_300=y
++# CONFIG_CC_OPTIMIZE_FOR_SIZE is not set
++CONFIG_TCP_CONG_ADVANCED=y
++CONFIG_TCP_CONG_BBR=y
++CONFIG_DEFAULT_TCP_CONG="bbr"
++CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y
++CONFIG_DEFAULT_BBR=y
++CONFIG_LRU_GEN_ENABLED=y
++CONFIG_ZRAM_WRITEBACK=y
++CONFIG_ZRAM_DEF_COMP_LZ4KD=y
++CONFIG_ZRAM_DEF_COMP="lz4kd"
++CONFIG_SCHED_BORE=y
+diff --git a/scripts/extract-cert.c b/scripts/extract-cert.c
+index 71b298023..a2e6b2fba 100644
+--- a/scripts/extract-cert.c
++++ b/scripts/extract-cert.c
+@@ -121,7 +121,7 @@ int main(int argc, char **argv)
+ 		fclose(f);
+ 		exit(0);
+ 	} else if (!strncmp(cert_src, "pkcs11:", 7)) {
+-#ifdef OPENSSL_IS_BORINGSSL
++#if 1 /* OpenSSL 4 removed ENGINE API */
+ 		ERR(1, "BoringSSL does not support extracting from PKCS#11");
+ 		exit(1);
+ #else
