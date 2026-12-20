@@ -36,17 +36,8 @@ jobs:
           mkdir -p tc && tar xzf clang.tar.gz -C tc && rm clang.tar.gz
           tc/bin/clang --version | head -1
       - name: Build Image (stock config, no BORE/OC)
-        run: |
-          python3 - <<'PY'
-p='scripts/ci-build-kernel.sh'
-s=open(p).read()
-s=s.replace('scripts/config --file "$OUT/.config" -e SCHED_BORE\n','')
-s=s.replace("grep -q '^CONFIG_SCHED_BORE=y' \"$OUT/.config\"     || { echo FAIL bore; exit 9; }","")
-s=s.replace('grep -q \'^CONFIG_SCHED_BORE=y\' "$OUT/.config"     || { echo FAIL bore; exit 9; }\n','')
-open(p,'w').write(s)
-PY
-          grep -n 'SCHED_BORE' scripts/ci-build-kernel.sh || true
-          bash scripts/ci-build-kernel.sh
+        run: bash scripts/ci-build-nobore.sh
+
       - name: Fetch stock modules + verify CRCs
         continue-on-error: true
         run: |
