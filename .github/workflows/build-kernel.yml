@@ -30,7 +30,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq bc bison build-essential flex libssl-dev libelf-dev \
-            lz4 python3 unzip zip cpio kmod rsync patch zstd
+            lz4 python3 unzip zip cpio kmod rsync patch zstd dwarves
 
       - name: Fetch kernel source (pinned sha)
         run: |
