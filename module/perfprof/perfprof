@@ -1,0 +1,365 @@
+#!/system/bin/sh
+# perfprof — performance profiles for the creek custom kernel
+# usage: perfprof [auto|game|normal|status|toggle|apply]
+MODDIR="${MODDIR:-/data/adb/modules/perfprof}"
+DATADIR=/data/adb/perfprof
+STATE_FILE=$DATADIR/mode
+EFF_FILE=$DATADIR/effective
+ORIG=$DATADIR/orig
+GAMES_DEFAULT=$MODDIR/games.txt
+GAMES_USER=$DATADIR/games.txt
+mkdir -p "$DATADIR" "$ORIG" 2>/dev/null
+
+w() { # w file value
+  [ -e "$1" ] || return 0
+  case "$1" in
+    */scaling_governor|*/scaling_min_freq|*/scaling_max_freq) ;;
+  esac
+  echo "$2" > "$1" 2>/dev/null
+}
+
+snap() { # snap file key
+  [ -e "$1" ] || return 0
+  echo "$(cat "$1" 2>/dev/null)" > "$ORIG/$2" 2>/dev/null
+}
+
+restore() { # restore file key
+  [ -f "$ORIG/$2" ] || return 0
+  v=$(cat "$ORIG/$2" 2>/dev/null)
+  [ -n "$v" ] && w "$1" "$v"
+}
+
+GPU=/sys/class/kgsl/kgsl-3d0
+TM=/sys/class/thermal/thermal_message
+DDR=/sys/devices/system/cpu/bus_dcvs/DDR
+BW=$DDR/1b8e300.qcom,bwmon-ddr
+BUSMON=/sys/class/devfreq/kgsl-busmon
+POLICIES=$(ls -d /sys/devices/system/cpu/cpufreq/policy[0-9]* 2>/dev/null)
+
+save_orig() {
+  [ -f "$ORIG/.saved" ] && return 0
+  for p in $POLICIES; do
+    k=$(basename "$p")
+    snap "$p/scaling_governor" "cpu.$k.gov"
+    snap "$p/scaling_min_freq" "cpu.$k.min"
+    snap "$p/scaling_max_freq" "cpu.$k.max"
+  done
+  if [ -d "$GPU" ]; then
+    snap "$GPU/devfreq/governor" gpu.gov
+    snap "$GPU/min_pwrlevel" gpu.minpl
+    snap "$GPU/max_pwrlevel" gpu.maxpl
+    snap "$GPU/default_pwrlevel" gpu.defpl
+    snap "$GPU/thermal_pwrlevel" gpu.thermal
+    snap "$GPU/force_clk_on" gpu.forceclk
+    snap "$GPU/force_bus_on" gpu.forcebus
+    snap "$GPU/force_rail_on" gpu.forcerail
+    snap "$GPU/bus_split" gpu.bussplit
+  fi
+  for z in /sys/class/thermal/thermal_zone*; do
+    [ -e "$z/mode" ] && snap "$z/mode" "tz.$(basename "$z")"
+  done
+  snap /sys/class/thermal/thermal_message/sconfig sconfig
+  snap "$TM/cpu_nolimit_temp" tm.nolimit
+  snap "$TM/balance_mode" tm.balance
+  for k in swappiness vfs_cache_pressure dirty_ratio dirty_background_ratio dirty_expire_centisecs dirty_writeback_centisecs min_free_kbytes watermark_scale_factor; do
+    snap "/proc/sys/vm/$k" "vm.$k"
+  done
+  snap "$GPU/devfreq/min_freq" gpu.fmin
+  snap "$BW/min_freq" bus.bw.min
+  snap "$BUSMON/min_freq" bus.busmon.min
+  i=0; for m in $DDR/soc:qcom,memlat*; do snap "$m/min_freq" "bus.memlat.$i.min"; i=$((i+1)); done
+  snap "$BW/sample_ms" bus.bw.sample
+  snap "$GPU/devfreq/max_freq" gpu.fmax
+  snap /sys/block/zram0/comp_algorithm zram.alg
+  for b in /sys/block/sda /sys/block/sdb /sys/block/sdc /sys/block/sdd /sys/block/dm-0; do
+    [ -d "$b/queue" ] || continue
+    k=$(basename "$b")
+    snap "$b/queue/scheduler" "io.$k.sched"
+    snap "$b/queue/read_ahead_kb" "io.$k.ra"
+  done
+  touch "$ORIG/.saved" 2>/dev/null
+}
+
+give_ram_to_game() {
+  # Hand nearly all RAM to the foreground game: kill cached/background processes,
+  # drop clean page cache, compact memory, push non-game pages into zram sooner.
+  am kill-all >/dev/null 2>&1
+  sync 2>/dev/null
+  echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+  echo 1 > /proc/sys/vm/compact_memory 2>/dev/null
+  w /proc/sys/vm/vfs_cache_pressure 200
+  w /proc/sys/vm/swappiness 180
+  date +%s > "$DATADIR/last_free" 2>/dev/null
+}
+
+maybe_free_ram() {
+  now=$(date +%s 2>/dev/null)
+  last=$(cat "$DATADIR/last_free" 2>/dev/null)
+  [ -z "$now" ] && return 0
+  [ -z "$last" ] && last=0
+  [ $((now - last)) -ge 60 ] && give_ram_to_game
+  return 0
+}
+
+refresh_game() {
+  # fast re-assert of CPU/GPU max locks (watchdog against HAL/thermal writers)
+  for p in $POLICIES; do
+    w "$p/scaling_governor" performance
+    mx=$(cat "$p/cpuinfo_max_freq" 2>/dev/null)
+    cid=${p##*policy}
+    if [ -n "$mx" ]; then
+      echo "cpu$cid $mx" > /sys/class/thermal/thermal_message/cpu_limits 2>/dev/null
+      w "$p/scaling_max_freq" "$mx" && w "$p/scaling_min_freq" "$mx"
+    fi
+  done
+  if [ -d "$GPU" ]; then
+    w "$GPU/devfreq/governor" performance
+    w "$GPU/min_pwrlevel" 0
+    w "$GPU/max_pwrlevel" 0
+    w "$GPU/thermal_pwrlevel" 0
+  fi
+  for z in /sys/class/thermal/thermal_zone*; do [ -e "$z/mode" ] && w "$z/mode" disabled; done
+  [ -e "$TM/cpu_nolimit_temp" ] && echo 1000000 > "$TM/cpu_nolimit_temp" 2>/dev/null
+  stop mi_thermald 2>/dev/null
+  stop perf-hal-2-3 2>/dev/null
+  stop vendor.perf-hal-2-4 2>/dev/null
+  for c in /sys/class/thermal/cooling_device*; do [ -e "$c/cur_state" ] && echo 0 > "$c/cur_state" 2>/dev/null; done
+  if [ -d "$BW" ]; then
+    bmx=$(cat "$BW/max_freq" 2>/dev/null)
+    [ -n "$bmx" ] && w "$BW/min_freq" "$bmx"
+  fi
+  for m in $DDR/soc:qcom,memlat*; do
+    mx=$(cat "$m/max_freq" 2>/dev/null); [ -n "$mx" ] && w "$m/min_freq" "$mx"
+  done
+  if [ -d "$BUSMON" ]; then
+    bmx=$(cat "$BUSMON/max_freq" 2>/dev/null); [ -n "$bmx" ] && w "$BUSMON/min_freq" "$bmx"
+  fi
+  maybe_free_ram
+}
+
+apply_game() {
+  save_orig
+  # CPU: lock all clusters to performance + max freq
+  for p in $POLICIES; do
+    w "$p/scaling_governor" performance
+    mx=$(cat "$p/cpuinfo_max_freq" 2>/dev/null)
+    cid=${p##*policy}
+    if [ -n "$mx" ]; then
+      echo "cpu$cid $mx" > /sys/class/thermal/thermal_message/cpu_limits 2>/dev/null
+      w "$p/scaling_max_freq" "$mx" && w "$p/scaling_min_freq" "$mx"
+    fi
+  done
+  w /sys/module/msm_performance/parameters/touchboost 1
+  # GPU: max clocks, no thermal pwrlevel, force rails/bus
+  if [ -d "$GPU" ]; then
+    w "$GPU/devfreq/governor" performance
+    w "$GPU/min_pwrlevel" 0
+    w "$GPU/max_pwrlevel" 0
+    w "$GPU/default_pwrlevel" 0
+    w "$GPU/thermal_pwrlevel" 0
+    w "$GPU/force_clk_on" 1
+    w "$GPU/force_bus_on" 1
+    w "$GPU/force_rail_on" 1
+    w "$GPU/bus_split" 0
+  fi
+  for g in /sys/class/devfreq/*kgsl*; do [ -e "$g/governor" ] && w "$g/governor" performance; done
+  if [ -d "$GPU/devfreq" ]; then
+    fmax=$(cat "$GPU/devfreq/available_frequencies" 2>/dev/null | tr ' ' '\n' | sort -n | tail -1)
+    [ -n "$fmax" ] && w "$GPU/devfreq/max_freq" "$fmax" && w "$GPU/devfreq/min_freq" "$fmax"
+  fi
+  # Thermal: disable kernel thermal zones + try vendor thermal profiles + stop daemons
+  for z in /sys/class/thermal/thermal_zone*; do [ -e "$z/mode" ] && w "$z/mode" disabled; done
+  w /sys/class/thermal/thermal_message/sconfig 0
+  stop mi_thermald 2>/dev/null
+  stop thermal-engine 2>/dev/null
+  stop vendor.thermal-engine 2>/dev/null
+  stop thermal 2>/dev/null
+  stop android.thermal-hal 2>/dev/null
+  stop vendor.thermal-hal 2>/dev/null
+  # mi_thermald no-limit threshold (push far above any real temp, millidegC)
+  [ -e "$TM/cpu_nolimit_temp" ] && echo 1000000 > "$TM/cpu_nolimit_temp" 2>/dev/null
+  # release any remaining kernel cooling-device mitigation
+  for c in /sys/class/thermal/cooling_device*; do [ -e "$c/cur_state" ] && echo 0 > "$c/cur_state" 2>/dev/null; done
+  # optional: quiet QTI perf HAL (touch/app boosts) while our locks are in force
+  stop perf-hal-2-3 2>/dev/null
+  stop vendor.perf-hal-2-3 2>/dev/null
+  stop vendor.perf-hal-2-4 2>/dev/null
+  setprop vendor.perf.hal.enable 0 2>/dev/null
+  # VM: iPhone-like RAM — heavy but fast zram, latency-friendly writeback
+  w /proc/sys/vm/swappiness 160
+  w /proc/sys/vm/vfs_cache_pressure 120
+  w /proc/sys/vm/dirty_ratio 10
+  w /proc/sys/vm/dirty_background_ratio 5
+  w /proc/sys/vm/dirty_expire_centisecs 500
+  w /proc/sys/vm/dirty_writeback_centisecs 500
+  # bus DCVS: force DDR/GPU bus to max (game only)
+  if [ -d "$BW" ]; then
+    bmx=$(cat "$BW/max_freq" 2>/dev/null)
+    [ -n "$bmx" ] && w "$BW/min_freq" "$bmx"
+    w "$BW/sample_ms" 2
+  fi
+  for m in $DDR/soc:qcom,memlat*; do
+    mx=$(cat "$m/max_freq" 2>/dev/null)
+    [ -n "$mx" ] && w "$m/min_freq" "$mx"
+  done
+  if [ -d "$BUSMON" ]; then
+    bmx=$(cat "$BUSMON/max_freq" 2>/dev/null)
+    [ -n "$bmx" ] && w "$BUSMON/min_freq" "$bmx"
+  fi
+  # zram fast compression (prefer lz4kd when built-in)
+  if grep -qw lz4kd /sys/block/zram0/comp_algorithm 2>/dev/null; then
+    w /sys/block/zram0/comp_algorithm lz4kd
+  else
+    w /sys/block/zram0/comp_algorithm lz4
+  fi
+  # IO: no scheduler on flash, bigger readahead
+  for b in /sys/block/sda /sys/block/sdb /sys/block/sdc /sys/block/sdd; do
+    [ -d "$b/queue" ] || continue
+    w "$b/queue/scheduler" none
+    w "$b/queue/read_ahead_kb" 512
+  done
+  give_ram_to_game
+  echo game > "$EFF_FILE"
+}
+
+apply_normal() {
+  save_orig
+  for p in $POLICIES; do
+    k=$(basename "$p")
+    # normal profile = stock-like: walt (Xiaomi default) or schedutil
+    if grep -qw walt "$p/scaling_available_governors" 2>/dev/null; then w "$p/scaling_governor" walt; else w "$p/scaling_governor" schedutil; fi
+    hmin=$(cat "$p/cpuinfo_min_freq" 2>/dev/null); hmax=$(cat "$p/cpuinfo_max_freq" 2>/dev/null)
+    [ -n "$hmax" ] && w "$p/scaling_max_freq" "$hmax"
+    [ -n "$hmin" ] && w "$p/scaling_min_freq" "$hmin"
+  done
+  if [ -d "$GPU" ]; then
+    restore "$GPU/devfreq/governor" gpu.gov
+    restore "$GPU/min_pwrlevel" gpu.minpl
+    restore "$GPU/max_pwrlevel" gpu.maxpl
+    restore "$GPU/default_pwrlevel" gpu.defpl
+    restore "$GPU/thermal_pwrlevel" gpu.thermal
+    restore "$GPU/force_clk_on" gpu.forceclk
+    restore "$GPU/force_bus_on" gpu.forcebus
+    restore "$GPU/force_rail_on" gpu.forcerail
+    restore "$GPU/bus_split" gpu.bussplit
+    restore "$GPU/devfreq/min_freq" gpu.fmin
+    restore "$GPU/devfreq/max_freq" gpu.fmax
+  fi
+  for p in $POLICIES; do
+    mx=$(cat "$p/cpuinfo_max_freq" 2>/dev/null)
+    cid=${p##*policy}
+    [ -n "$mx" ] && echo "cpu$cid $mx" > /sys/class/thermal/thermal_message/cpu_limits 2>/dev/null
+  done
+  for z in /sys/class/thermal/thermal_zone*; do
+    k=$(basename "$z")
+    if [ -f "$ORIG/tz.$k" ]; then restore "$z/mode" "tz.$k"; else w "$z/mode" enabled; fi
+  done
+  restore /sys/class/thermal/thermal_message/sconfig sconfig
+  restore "$TM/cpu_nolimit_temp" tm.nolimit
+  restore "$TM/balance_mode" tm.balance
+  start mi_thermald 2>/dev/null
+  start thermal-engine 2>/dev/null
+  start vendor.thermal-engine 2>/dev/null
+  start thermal 2>/dev/null
+  start android.thermal-hal 2>/dev/null
+  start vendor.thermal-hal 2>/dev/null
+  start perf-hal-2-3 2>/dev/null
+  start vendor.perf-hal-2-3 2>/dev/null
+  start vendor.perf-hal-2-4 2>/dev/null
+  for k in swappiness vfs_cache_pressure dirty_ratio dirty_background_ratio dirty_expire_centisecs dirty_writeback_centisecs min_free_kbytes watermark_scale_factor; do
+    restore "/proc/sys/vm/$k" "vm.$k"
+  done
+  restore "$BW/min_freq" bus.bw.min
+  restore "$BUSMON/min_freq" bus.busmon.min
+  i=0; for m in $DDR/soc:qcom,memlat*; do restore "$m/min_freq" "bus.memlat.$i.min"; i=$((i+1)); done
+  restore "$BW/sample_ms" bus.bw.sample
+  restore /sys/block/zram0/comp_algorithm zram.alg
+  for b in /sys/block/sda /sys/block/sdb /sys/block/sdc /sys/block/sdd /sys/block/dm-0; do
+    k=$(basename "$b"); [ -d "$b/queue" ] || continue
+    restore "$b/queue/scheduler" "io.$k.sched"
+    restore "$b/queue/read_ahead_kb" "io.$k.ra"
+  done
+  echo normal > "$EFF_FILE"
+}
+
+get_mode() {
+  m=$(cat "$STATE_FILE" 2>/dev/null)
+  [ -z "$m" ] && m=auto
+  echo "$m"
+}
+
+is_game_pkg() {
+  pkg="$1"
+  [ -n "$pkg" ] || return 1
+  [ -f "$GAMES_USER" ] && grep -qxF "$pkg" "$GAMES_USER" && return 0
+  [ -f "$GAMES_DEFAULT" ] && grep -qxF "$pkg" "$GAMES_DEFAULT" && return 0
+  return 1
+}
+
+foreground_pkg() {
+  dumpsys window 2>/dev/null | sed -n 's/.*mCurrentFocus=Window{[^ ]* u[0-9]* \([^/ ]*\)\/.*/\1/p' | head -1
+}
+
+screen_awake() {
+  dumpsys power 2>/dev/null | grep -q 'mWakefulness=Awake'
+}
+
+do_auto() {
+  if ! screen_awake; then apply_normal >/dev/null; return; fi
+  pkg=$(foreground_pkg)
+  eff=$(cat "$EFF_FILE" 2>/dev/null)
+  if is_game_pkg "$pkg"; then
+    if [ "$eff" = game ]; then refresh_game; else apply_game >/dev/null; fi
+  else
+    [ "$eff" = normal ] || apply_normal >/dev/null
+  fi
+}
+
+publish() {
+  { echo "mode=$(get_mode)"; echo "effective=$(cat "$EFF_FILE" 2>/dev/null)"; } > /data/local/tmp/perfprof.state 2>/dev/null
+  chmod 644 /data/local/tmp/perfprof.state 2>/dev/null
+}
+
+case "${1:-status}" in
+  auto)
+    echo auto > "$STATE_FILE"
+    echo "[perfprof] mode=auto"
+    ;;
+  game|perf|performance)
+    echo game > "$STATE_FILE"
+    apply_game
+    echo "[perfprof] mode=game"
+    ;;
+  normal)
+    echo normal > "$STATE_FILE"
+    apply_normal
+    echo "[perfprof] mode=normal"
+    ;;
+  refresh)
+    refresh_game
+    ;;
+  apply)
+    m=$(get_mode)
+    case "$m" in
+      game) apply_game ;;
+      normal) apply_normal ;;
+      *) do_auto ;;
+    esac
+    ;;
+  toggle)
+    m=$(get_mode)
+    case "$m" in
+      auto) echo game > "$STATE_FILE"; apply_game; echo "[perfprof] auto -> game" ;;
+      game) echo normal > "$STATE_FILE"; apply_normal; echo "[perfprof] game -> normal" ;;
+      *) echo auto > "$STATE_FILE"; echo "[perfprof] normal -> auto" ;;
+    esac
+    ;;
+  status)
+    m=$(get_mode); e=$(cat "$EFF_FILE" 2>/dev/null)
+    echo "mode=$m effective=${e:-unknown}"
+    ;;
+  *)
+    echo "usage: perfprof [auto|game|perf|normal|status|toggle|refresh]"
+    ;;
+esac
+publish

@@ -1,0 +1,71 @@
+name: Build creek kernel (5.15.227 + BORE)
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_sha:
+        description: "kusonekoworld-max/Xiaomi_Kernel_OpenSource commit sha (creek-5.15.227)"
+        default: "990829b73b4e09ccf5323b728936e56c5d882505"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/local/.ghcup /usr/lib/jvm /opt/google/chrome 2>/dev/null || true
+          df -h /
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bc bison build-essential flex libssl-dev libelf-dev \
+            lz4 python3 unzip zip cpio kmod rsync patch zstd
+
+      - name: Fetch kernel source (pinned sha)
+        run: |
+          curl -sSL --retry 5 --retry-all-errors -o kernel.tar.gz \
+            "https://codeload.github.com/kusonekoworld-max/Xiaomi_Kernel_OpenSource/tar.gz/${{ inputs.kernel_sha }}"
+          mkdir -p micode && tar xzf kernel.tar.gz -C micode --strip-components=1 && rm kernel.tar.gz
+          sed -n '1,4p' micode/Makefile | tail -3
+
+      - name: Fetch toolchain (clang-r450784e / 8508608, same as stock build)
+        run: |
+          curl -sSL --retry 5 --retry-all-errors -o clang.tar.gz \
+            'https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android-gs-bluejay-5.10-android13-qpr3/clang-r450784e.tar.gz'
+          mkdir -p tc && tar xzf clang.tar.gz -C tc && rm clang.tar.gz
+          tc/bin/clang --version | head -1
+
+      - name: Apply BORE 5.1.0 + enable config
+        run: |
+          patch -p1 --fuzz=3 -d micode < patches/bore-5.15.y-bore5.1.0.patch
+          echo 'CONFIG_SCHED_BORE=y' >> micode/arch/arm64/configs/vendor/creek_GKI.config
+
+      - name: Build Image
+        run: bash scripts/ci-build-kernel.sh
+
+      - name: Fetch stock modules (sparse) + verify CRCs
+        run: |
+          git clone --filter=blob:none --no-checkout --depth 1 \
+            -b "missi-user-15-AQ3A.250226.002-OS2.0.211.0.VBOMIXM-release-keys" \
+            https://github.com/HexaUnion/redmi_creek_dump dump
+          cd dump && git sparse-checkout init --cone && git sparse-checkout set vendor_dlkm/lib/modules && git checkout -q
+          mkdir -p ../stock-ko && find vendor_dlkm/lib/modules -name '*.ko' -exec cp {} ../stock-ko/ \;
+          ls ../stock-ko | wc -l
+          cd ..
+          bash scripts/ci-verify.sh out stock-ko
+
+      - name: Package AnyKernel3
+        run: bash scripts/ci-package.sh out artifacts
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: creek-kernel-5.15.227-bore
+          path: |
+            artifacts/*
+            out/vmlinux.symvers
+            out/.config
