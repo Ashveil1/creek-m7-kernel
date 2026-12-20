@@ -1,4 +1,4 @@
-name: Test build (Xiaomi creek-v-oss source + stock GKI config)
+name: Test build (ACK android13-5.15.194_r00 + stock GKI config)
 
 on:
   workflow_dispatch:
@@ -23,12 +23,15 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq bc bison build-essential flex libssl-dev libelf-dev \
             lz4 python3 unzip zip cpio kmod rsync patch zstd dwarves
-      - name: Fetch Xiaomi source (creek-v-oss)
+      - name: Fetch ACK android13-5.15.194_r00 (GKI)
         run: |
-          curl -sSL --retry 5 --retry-all-errors -o kernel.tar.gz \
-            "https://codeload.github.com/MiCode/Xiaomi_Kernel_OpenSource/tar.gz/refs/heads/creek-v-oss"
-          mkdir -p micode && tar xzf kernel.tar.gz -C micode --strip-components=1 && rm kernel.tar.gz
-          sed -n '1,4p' micode/Makefile | tail -3
+          mkdir -p micode && cd micode
+          git init -q
+          git remote add origin https://android.googlesource.com/kernel/common
+          git fetch --depth 1 -q origin refs/tags/android13-5.15.194_r00
+          git checkout -q FETCH_HEAD
+          sed -n '1,4p' Makefile | tail -3
+          cd ..
       - name: Fetch toolchain
         run: |
           curl -sSL --retry 5 --retry-all-errors -o clang.tar.gz \
