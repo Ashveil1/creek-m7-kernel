@@ -23,8 +23,10 @@ grep -q '^CONFIG_CFI_CLANG=y' "$OUT/.config"      || { echo FAIL cfi; exit 9; }
 grep -q '^CONFIG_LTO_CLANG_FULL=y' "$OUT/.config" || { echo FAIL lto; exit 9; }
 grep -q '^CONFIG_SCHED_BORE=y' "$OUT/.config"     || { echo FAIL bore; exit 9; }
 echo "  clang=$(sed -n 's/^CONFIG_CLANG_VERSION=//p' "$OUT/.config") cfi=y lto=full bore=y"
+free -m
+nproc
 echo "== build Image (-j$J)"
-make -j "$J" O="$OUT" "${TV[@]}" Image 2>&1 | tail -5
+make -j "$J" O="$OUT" "${TV[@]}" Image 2>&1 | tee "$ROOT/build.log" | tail -40
 [ -f "$OUT/arch/arm64/boot/Image" ] || { echo FAIL no Image; exit 9; }
 echo "  Image: $(sha256sum "$OUT/arch/arm64/boot/Image" | cut -d' ' -f1) $(stat -c%s "$OUT/arch/arm64/boot/Image") bytes"
 echo "== done"
