@@ -16,6 +16,7 @@ echo "== configure (stock GKI config from device /proc/config.gz)"
 cp "$ROOT/config/creek-5.15.194-gki.config" "$OUT/.config"
 scripts/config --file "$OUT/.config" -d WERROR
 scripts/config --file "$OUT/.config" -e SCHED_BORE
+scripts/config --file "$OUT/.config" -d TRIM_UNUSED_KSYMS
 make O="$OUT" "${TV[@]}" olddefconfig >/dev/null
 echo "== gates"
 grep -q '^CONFIG_CC_IS_CLANG=y' "$OUT/.config"    || { echo FAIL gcc; exit 9; }
