@@ -46,10 +46,9 @@ jobs:
           mkdir -p tc && tar xzf clang.tar.gz -C tc && rm clang.tar.gz
           tc/bin/clang --version | head -1
 
-      - name: Apply BORE 5.1.0 + enable config
+      - name: Apply BORE 5.1.0
         run: |
           patch -p1 --fuzz=3 -d micode < patches/bore-5.15.y-bore5.1.0.patch
-          echo 'CONFIG_SCHED_BORE=y' >> micode/arch/arm64/configs/vendor/creek_GKI.config
 
       - name: Build Image
         run: bash scripts/ci-build-kernel.sh

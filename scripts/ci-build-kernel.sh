@@ -12,10 +12,10 @@ TV=(CC="$TC/clang" LD="$TC/ld.lld" AR="$TC/llvm-ar" NM="$TC/llvm-nm"
     READELF="$TC/llvm-readelf" LLVM_IAS=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-)
 cd "$SRC"
 mkdir -p "$OUT"
-echo "== configure"
-make O="$OUT" "${TV[@]}" gki_defconfig >/dev/null
-scripts/kconfig/merge_config.sh -m -O "$OUT" "$OUT/.config" arch/arm64/configs/vendor/creek_GKI.config >/dev/null 2>&1 || true
+echo "== configure (stock GKI config from device /proc/config.gz)"
+cp "$ROOT/config/creek-5.15.194-gki.config" "$OUT/.config"
 scripts/config --file "$OUT/.config" -d WERROR
+scripts/config --file "$OUT/.config" -e SCHED_BORE
 make O="$OUT" "${TV[@]}" olddefconfig >/dev/null
 echo "== gates"
 grep -q '^CONFIG_CC_IS_CLANG=y' "$OUT/.config"    || { echo FAIL gcc; exit 9; }
