@@ -1,0 +1,65 @@
+name: Build creek final (ACK 5.15.194 + BORE + OC 3GHz)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space + swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/local/.ghcup /usr/lib/jvm /opt/google/chrome 2>/dev/null || true
+          sudo swapoff -a 2>/dev/null || true
+          sudo rm -f /swapfile2
+          sudo fallocate -l 32G /swapfile2 || sudo dd if=/dev/zero of=/swapfile2 bs=1M count=32768
+          sudo chmod 600 /swapfile2 && sudo mkswap /swapfile2 && sudo swapon /swapfile2
+          free -m; df -h /
+      - name: Install build deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bc bison build-essential flex libssl-dev libelf-dev \
+            lz4 python3 unzip zip cpio kmod rsync patch zstd dwarves
+      - name: Fetch ACK android13-5.15.194_r00
+        run: |
+          mkdir -p micode && cd micode
+          git init -q
+          git remote add origin https://android.googlesource.com/kernel/common
+          git fetch --depth 1 -q origin refs/tags/android13-5.15.194_r00
+          git checkout -q FETCH_HEAD
+          sed -n '1,4p' Makefile | tail -3
+          cd ..
+      - name: Fetch toolchain
+        run: |
+          curl -sSL --retry 5 --retry-all-errors -o clang.tar.gz \
+            'https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android-gs-bluejay-5.10-android13-qpr3/clang-r450784e.tar.gz'
+          mkdir -p tc && tar xzf clang.tar.gz -C tc && rm clang.tar.gz
+          tc/bin/clang --version | head -1
+      - name: Apply BORE + OC LUT + enable cpufreq-hw
+        run: |
+          patch -p1 --fuzz=3 -d micode < patches/bore-5.15.y-bore5.1.0.patch
+          patch -p1 --fuzz=3 -d micode < patches/oc-lut-3ghz.patch
+      - name: Build Image
+        run: bash scripts/ci-build-final.sh
+      - name: Verify CRCs vs stock modules
+        continue-on-error: true
+        run: |
+          git clone --filter=blob:none --no-checkout --depth 1 \
+            -b "missi-user-15-AQ3A.250226.002-OS2.0.211.0.VBOMIXM-release-keys" \
+            https://github.com/HexaUnion/redmi_creek_dump dump
+          cd dump && git sparse-checkout init --cone && git sparse-checkout set vendor_dlkm/lib/modules && git checkout -q
+          mkdir -p ../stock-ko && find vendor_dlkm/lib/modules -name '*.ko' -exec cp {} ../stock-ko/ \;
+          cd ..
+          bash scripts/ci-verify.sh out stock-ko
+      - name: Package AnyKernel3
+        run: bash scripts/ci-package.sh out artifacts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: creek-final-bore-oc
+          path: |
+            artifacts/*
+            out/vmlinux.symvers
