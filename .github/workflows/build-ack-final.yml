@@ -1,4 +1,4 @@
-name: Build creek final (ACK 5.15.194 + OC 3GHz, no BORE)
+name: Build creek OC-runtime (ACK 5.15.194 + sysfs LUT OC)
 
 on:
   workflow_dispatch:
@@ -40,7 +40,7 @@ jobs:
           tc/bin/clang --version | head -1
       - name: Apply OC LUT + enable cpufreq-hw
         run: |
-          patch -p1 --fuzz=3 -d micode < patches/oc-lut-3ghz.patch
+          patch -p1 --fuzz=3 -d micode < patches/oc-lut-runtime.patch
       - name: Build Image
         run: bash scripts/ci-build-oc-only.sh
       - name: Verify CRCs vs stock modules
@@ -58,7 +58,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: creek-final-bore-oc
+          name: creek-oc-runtime
           path: |
             artifacts/*
             out/vmlinux.symvers
