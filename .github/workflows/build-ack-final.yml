@@ -1,4 +1,4 @@
-name: Build creek final (ACK 5.15.194 + BORE + OC 3GHz)
+name: Build creek final (ACK 5.15.194 + OC 3GHz, no BORE)
 
 on:
   workflow_dispatch:
@@ -38,12 +38,11 @@ jobs:
             'https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android-gs-bluejay-5.10-android13-qpr3/clang-r450784e.tar.gz'
           mkdir -p tc && tar xzf clang.tar.gz -C tc && rm clang.tar.gz
           tc/bin/clang --version | head -1
-      - name: Apply BORE + OC LUT + enable cpufreq-hw
+      - name: Apply OC LUT + enable cpufreq-hw
         run: |
-          patch -p1 --fuzz=3 -d micode < patches/bore-5.15.y-bore5.1.0.patch
           patch -p1 --fuzz=3 -d micode < patches/oc-lut-3ghz.patch
       - name: Build Image
-        run: bash scripts/ci-build-final.sh
+        run: bash scripts/ci-build-oc-only.sh
       - name: Verify CRCs vs stock modules
         continue-on-error: true
         run: |
